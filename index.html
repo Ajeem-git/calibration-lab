@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calibration Lab</title>
+<meta name="description" content="Check whether a model's confidence scores can be trusted, and fix them, in your browser.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#191919,#efefef);--soft:light-dark(#5e5e5c,#a9a9a5);--plane:light-dark(#ececea,#262625);--line:light-dark(#d8d8d4,#3a3a38);--before:light-dark(#257de0,#338ced);--after:light-dark(#f47230,#e76624)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1160px;margin:0 auto;padding-inline:20px}
+header{padding-block:32px 20px}
+h1{font-size:38px;line-height:1.05;font-weight:500;margin:0 0 8px}
+h2{font-size:22px;line-height:1.2;font-weight:500;margin:0 0 8px}
+p{margin:0 0 12px;max-width:66ch}.soft{color:var(--soft)}
+.controls{background:var(--plane);padding:16px 0}
+.controls .wrap{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end}
+label{display:grid;gap:4px;font-size:14px}
+select,input,button{font:inherit;font-size:16px;min-height:44px;padding:8px 12px;border:1px solid var(--soft);background:var(--bg);color:var(--ink);border-radius:0}
+input[type=file]{max-width:270px}button{cursor:pointer}
+:focus-visible{outline:3px solid var(--before);outline-offset:2px}
+#error{background:#ffe600;color:#191919;padding:12px 20px;margin:0;max-width:none}
+#error:empty{display:none}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:40px;padding-top:32px;padding-bottom:40px}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);gap:28px}}
+#verdict{font-size:24px;line-height:1.25;font-weight:500;margin-bottom:16px}
+figure{margin:0;position:relative}svg{display:block;width:100%;overflow:visible}
+svg text{fill:var(--soft);font-size:13px}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:14px;margin:0 0 8px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
+#tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 10px;white-space:pre-line;transform:translate(-50%,-115%)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:8px 0 8px 12px;border-bottom:1px solid var(--line);font-weight:400}
+th:first-child,td:first-child{text-align:left;padding-left:0}thead th{color:var(--soft);font-size:14px}
+section{margin-bottom:28px}
+.band{background:var(--plane);padding:32px 0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:28px}
+pre{overflow-x:auto;background:var(--plane);padding:14px;font-size:14px;margin:0 0 10px}
+details{margin-top:16px}summary{cursor:pointer;min-height:32px}
+footer{padding-block:24px;font-size:14px}
+</style>
+</head>
+<body>
+<header class="wrap">
+<h1>Can you trust the confidence score?</h1>
+<p class="soft">When a model says 90%, it should be right 9 times out of 10. Load its predictions to see whether that holds, and to correct it. Files stay in your browser.</p>
+</header>
+<div class="controls"><div class="wrap">
+<label>Example<select id="sample"></select></label>
+<label>Your CSV (confidence, correct)<input id="file" type="file" accept=".csv,.tsv,.txt"></label>
+<label>Correction<select id="method"><option value="platt">Platt scaling</option><option value="temperature">Temperature scaling</option></select></label>
+<label>Bins<select id="bins"><option>5</option><option selected>10</option><option>15</option><option>20</option></select></label>
+<label>Bin type<select id="binning"><option value="width">Equal width</option><option value="mass">Equal count</option></select></label>
+</div></div>
+<p id="error" role="alert"></p>
+<main class="wrap">
+<div>
+<p id="verdict" aria-live="polite"></p>
+<div class="key"><span><i style="background:var(--before)"></i>Before</span><span><i style="background:var(--after)"></i>After correction</span><span class="soft">Dashed line: perfect calibration. Bigger dots hold more predictions; hollow dots hold fewer than 10.</span></div>
+<figure><svg id="chart" role="img" aria-label="Reliability diagram: observed accuracy against stated confidence, before and after correction"></svg><div id="tip" hidden></div></figure>
+<details><summary>Show the chart as a table</summary><div id="table" style="overflow-x:auto"></div></details>
+</div>
+<div>
+<section><h2>Scores on unseen rows</h2><div id="scores"></div><p class="soft" id="note" style="margin-top:8px;font-size:14px"></p></section>
+<section><h2>Pick a cutoff</h2>
+<label style="max-width:220px">Accepted predictions must be right (%)<input id="target" type="number" min="1" max="100" value="95"></label>
+<p id="cutoff" style="margin-top:10px"></p></section>
+<section><h2>Use the correction in Python</h2><pre id="code"></pre><button id="copy">Copy code</button></section>
+</div>
+</main>
+<div class="band"><div class="wrap cols">
+<div><h2>What the numbers mean</h2><p>ECE is the average gap between stated confidence and observed accuracy. MCE is the largest gap in any bin. Brier score and log loss also reward separating right from wrong. Lower is better for all four.</p></div>
+<div><h2>Why rare events are different</h2><p>Temperature scaling stretches or squeezes scores around 50%. A model trained on balanced data and used on a rare class is shifted, so it also needs the bias term that Platt scaling adds. Switch the correction on the first example to see it.</p></div>
+<div><h2>What to watch for</h2><p>Half of your rows fit the correction and the other half judge it. With few rare events, the interval on ECE gets wide, and a correction only holds while new data looks like this data.</p></div>
+</div></div>
+<footer class="wrap soft">The examples are real predictions from scikit-learn models on public datasets. For object detectors, use one row per detection and mark it correct when it matches a ground-truth box.</footer>
+<script src="calibration.js"></script>
+<script src="samples.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id), C = Calibration;
+const css = name => `var(--${name})`, pct = v => (v * 100).toFixed(1) + "%", num = v => v.toFixed(3);
+let data, result;
+for (const name of Object.keys(SAMPLES)) $("sample").add(new Option(name));
+$("sample").add(new Option("Your file", "file")); $("sample").lastChild.hidden = true;
+
+function el(tag, attrs, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function table(head, rows) {
+  const t = document.createElement("table"), h = t.createTHead().insertRow(), b = t.createTBody();
+  for (const c of head) { const th = document.createElement("th"); th.scope = "col"; th.textContent = c; h.append(th); }
+  for (const r of rows) { const row = b.insertRow(); for (const c of r) row.insertCell().textContent = c; }
+  return t;
+}
+
+function run() {
+  $("error").textContent = "";
+  try {
+    const count = +$("bins").value, mass = $("binning").value === "mass", parts = C.split(data.y);
+    const at = (a, rows) => rows.map(i => a[i]);
+    const model = C.fit(at(data.p, parts.fit), at(data.y, parts.fit), $("method").value === "platt");
+    const y = at(data.y, parts.test), before = at(data.p, parts.test), after = C.apply(before, model);
+    const side = p => ({ p, bins: C.bins(p, y, count, mass), m: C.metrics(p, y, count, mass), ci: C.eceInterval(p, y, count, mass) });
+    result = { y, model, before: side(before), after: side(after), used: parts.fit.length };
+  } catch (e) { $("error").textContent = e.message; return; }
+  show(); draw();
+}
+
+function show() {
+  const { before: b, after: a, model, y } = result, gap = b.m.confidence - b.m.rate;
+  const start = b.m.ece < 0.02 ? "These scores are already well calibrated." :
+    Math.abs(gap) < 0.01 ? `Confidence is off by ${pct(b.m.ece)} on average, in both directions.` :
+    `The model is ${gap > 0 ? "overconfident" : "underconfident"}: it says ${pct(b.m.confidence)} on average and is right ${pct(b.m.rate)} of the time.`;
+  const change = a.m.ece < b.m.ece ? `The correction cuts the gap from ${pct(b.m.ece)} to ${pct(a.m.ece)}.` : `This correction does not help: the gap goes from ${pct(b.m.ece)} to ${pct(a.m.ece)}.`;
+  $("verdict").textContent = start + " " + change;
+  const row = (name, k) => [name, num(b.m[k]), num(a.m[k])], range = c => c.map(num).join(" to ");
+  $("scores").replaceChildren(table(["", "Before", "After"], [row("ECE", "ece"), ["95% interval", range(b.ci), range(a.ci)], row("MCE", "mce"), row("Brier score", "brier"), row("Log loss", "nll")]));
+  $("note").textContent = `Fitted on ${result.used} rows, scored on ${y.length} others, ${y.reduce((s, v) => s + v, 0)} of them correct.`;
+  const bias = model.b ? `${model.b < 0 ? "-" : "+"} ${Math.abs(model.b).toFixed(4)}` : "";
+  $("code").textContent = `import numpy as np\n\ndef calibrate(p):\n    p = np.clip(p, 1e-7, 1 - 1e-7)\n    z = ${model.a.toFixed(4)} * np.log(p / (1 - p)) ${bias}`.trimEnd() + `\n    return 1 / (1 + np.exp(-z))`;
+  $("table").replaceChildren(table(["Series", "Bin", "Rows", "Confidence", "Observed"], [["Before", b], ["After", a]].flatMap(([n, s]) =>
+    s.bins.filter(x => x.n).map(x => [n, `${x.low.toFixed(2)}–${x.high.toFixed(2)}`, x.n, pct(x.confidence), pct(x.observed)]))));
+  showCutoff();
+}
+
+function showCutoff() {
+  const target = +$("target").value / 100;
+  if (!(target > 0 && target <= 1)) { $("cutoff").textContent = "Enter a percentage from 1 to 100."; return; }
+  const c = C.cutoff(result.after.p, result.y, target);
+  $("cutoff").textContent = c ? `Accept corrected scores of ${c.cutoff.toFixed(3)} and above. That keeps ${pct(c.kept)} of predictions, and ${pct(c.precision)} of those are right.`
+    : "No cutoff reaches this on your data. The model cannot separate right from wrong well enough.";
+}
+
+function draw() {
+  if (!result) return;
+  const svg = $("chart"), W = svg.clientWidth, H = Math.min(W, 500), m = { l: 48, r: 12, t: 12, b: 48 };
+  const x = v => m.l + v * (W - m.l - m.r), y = v => H - m.b - v * (H - m.t - m.b);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px"; svg.replaceChildren();
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+    svg.append(el("line", { x1: x(0), x2: x(1), y1: y(v), y2: y(v), stroke: css("line") }),
+      el("text", { x: x(0) - 8, y: y(v) + 4, "text-anchor": "end" }, v * 100 + "%"),
+      el("text", { x: x(v), y: H - m.b + 20, "text-anchor": v === 1 ? "end" : "middle" }, v * 100 + "%"));
+  }
+  svg.append(el("text", { x: x(0.5), y: H - 6, "text-anchor": "middle" }, "Stated confidence"),
+    el("text", { x: x(0) + 6, y: y(1) + 16 }, "Observed accuracy"),
+    el("line", { x1: x(0), y1: y(0), x2: x(1), y2: y(1), stroke: css("soft"), "stroke-dasharray": "5 5" }));
+  for (const key of ["before", "after"]) {
+    const points = result[key].bins.filter(b => b.n);
+    svg.append(el("polyline", { points: points.filter(b => b.n >= 10).map(b => `${x(b.confidence)},${y(b.observed)}`).join(" "), fill: "none", stroke: css(key), "stroke-width": 2 }));
+    for (const b of points) {
+      const dot = el("circle", { cx: x(b.confidence), cy: y(b.observed), r: 5 + 9 * Math.sqrt(b.n / result.y.length), fill: css(b.n < 10 ? "bg" : key), stroke: css(b.n < 10 ? key : "bg"), "stroke-width": 2, tabindex: 0,
+        "aria-label": `${key}, confidence ${pct(b.confidence)}, observed ${pct(b.observed)}, ${b.n} rows` });
+      const enter = () => { const t = $("tip"); t.hidden = false; t.style.left = Math.min(W - 80, Math.max(80, x(b.confidence))) + "px"; t.style.top = y(b.observed) + "px";
+        t.textContent = `${key === "before" ? "Before" : "After"}: says ${pct(b.confidence)}\nRight ${pct(b.observed)} of ${b.n}`; };
+      const leave = () => { $("tip").hidden = true; };
+      dot.addEventListener("pointerenter", enter); dot.addEventListener("focus", enter);
+      dot.addEventListener("pointerleave", leave); dot.addEventListener("blur", leave);
+      svg.append(dot);
+    }
+  }
+}
+
+$("sample").addEventListener("change", () => { if ($("sample").value === "file") return; data = SAMPLES[$("sample").value]; $("file").value = ""; run(); });
+$("file").addEventListener("change", async () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  try { data = C.parseCSV(await file.text()); } catch (e) { $("error").textContent = e.message; return; }
+  $("sample").value = "file"; run();
+});
+for (const id of ["method", "bins", "binning"]) $(id).addEventListener("change", run);
+$("target").addEventListener("input", () => result && showCutoff());
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("code").textContent); $("copy").textContent = "Copied"; } catch { $("copy").textContent = "Select the code and copy it"; }
+  setTimeout(() => { $("copy").textContent = "Copy code"; }, 2000);
+});
+const sizes = new ResizeObserver(draw); sizes.observe($("chart"));
+data = SAMPLES[$("sample").value]; run();
+}
+</script>
+</body>
+</html>
